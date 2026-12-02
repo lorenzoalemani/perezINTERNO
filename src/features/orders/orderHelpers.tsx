@@ -164,7 +164,16 @@ export function getOrderItemConfigLines(item: Pick<OrderItem, 'item_config' | 'i
 
   if (config?.kind === 'extra') {
     if (config.seasoning) lines.push(config.seasoning);
-    if (config.dip) lines.push(`Dip ${config.dip.toLowerCase()}`);
+    const dips = Array.isArray(config.dips)
+      ? config.dips.filter(Boolean)
+      : config.dip
+        ? [config.dip]
+        : [];
+    if (dips.length === 1) {
+      lines.push(`Dip ${dips[0].toLowerCase()}`);
+    } else if (dips.length > 1) {
+      lines.push(`Dips: ${dips.map((dip) => dip.toLowerCase()).join(', ')}`);
+    }
   }
 
   if (item.item_comment?.trim()) {

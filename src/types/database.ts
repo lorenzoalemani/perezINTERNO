@@ -119,8 +119,8 @@ export interface CashMovement {
 
 export type BurgerMeatSize = 'Simple' | 'Doble' | 'Triple';
 export type BurgerProtein = 'carne' | 'veggie';
-export type ExtraSeasoning = 'Sin sazon' | 'Sazonadas' | 'Sazonados';
-export type DipChoice = 'Cheddar' | 'Alioli' | 'Barbacoa';
+export type ExtraSeasoning = 'Sin sazon' | 'Con sazon' | 'Sazonadas' | 'Sazonados';
+export type DipChoice = string;
 
 export type OrderItemConfig =
   | {
@@ -135,6 +135,7 @@ export type OrderItemConfig =
       kind: 'extra';
       seasoning?: ExtraSeasoning;
       dip?: DipChoice | null;
+      dips?: DipChoice[];
     }
   | {
       kind: 'dip';

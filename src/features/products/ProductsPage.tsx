@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { supabase } from '../../lib/supabase';
-import type { Category, Modifier, ModifierType, Product } from '../../types/database';
+import type { Category, ExtraSeasoning, Modifier, ModifierType, Product } from '../../types/database';
 
 type TabKey = 'products' | 'categories' | 'modifiers';
 type ProductWithModifiers = Product & { modifierIds: string[] };
@@ -16,6 +16,9 @@ type ProductForm = {
   description: string;
   active: boolean;
   modifierIds: string[];
+  allowSeasoning: boolean;
+  defaultSeasoning: ExtraSeasoning;
+  availableDips: string[];
 };
 
 type CategoryForm = {
@@ -43,6 +46,9 @@ const emptyProductForm: ProductForm = {
   description: '',
   active: true,
   modifierIds: [],
+  allowSeasoning: true,
+  defaultSeasoning: 'Sin sazon',
+  availableDips: [],
 };
 
 const emptyCategoryForm: CategoryForm = { id: null, name: '', active: true };
@@ -68,6 +74,23 @@ function normalizeText(value: string) {
 
 function isBurgerCategory(categoryName: string | undefined) {
   return normalizeText(categoryName ?? '') === 'HAMBURGUESAS';
+}
+
+function isExtraCategory(categoryName: string | undefined) {
+  const cat = normalizeText(categoryName ?? '');
+  return cat === 'EXTRAS' || cat === 'EXTRA' || cat.includes('EXTRA') || cat.includes('GUARNICION') || cat.includes('ACOMPAN');
+}
+
+function isDipProduct(product: Product, categoryName: string | undefined) {
+  const cat = normalizeText(categoryName ?? '');
+  const name = normalizeText(product.name);
+  return cat === 'DIPS' || cat.includes('DIP') || cat.includes('SALSA') || (!isExtraCategory(categoryName) && name.startsWith('DIP '));
+}
+
+function formatDipOptionName(productName: string) {
+  const stripped = productName.replace(/^dip\s+(de\s+)?/i, '').trim();
+  if (!stripped) return productName.trim();
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1);
 }
 
 function getVariantPrice(product: Product, key: 'Simple' | 'Doble' | 'Triple') {
@@ -159,6 +182,23 @@ export default function ProductsPage() {
 
 
 
+  const availableDipOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const options: string[] = [];
+    for (const p of products) {
+      if (!p.active) continue;
+      const catName = p.category_id ? categoryNameById.get(p.category_id) : undefined;
+      if (!isDipProduct(p, catName)) continue;
+      const label = formatDipOptionName(p.name);
+      const key = normalizeText(label);
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push(label);
+      }
+    }
+    return options.length > 0 ? options : ['Cheddar', 'Alioli', 'Barbacoa'];
+  }, [products, categoryNameById]);
+
   const filteredProducts = products.filter((product) => {
     const matchesCategory = categoryFilter === 'all' || product.category_id === categoryFilter;
     return matchesCategory && (showInactive || product.active);
@@ -173,6 +213,14 @@ export default function ProductsPage() {
   }
 
   function startEditProduct(product: ProductWithModifiers) {
+    const extraCfg = product.variant_prices?.extra_config;
+    const upperName = normalizeText(product.name);
+    const inferredDefaultSeasoning: ExtraSeasoning = upperName.includes('PAPA')
+      ? 'Sazonadas'
+      : (upperName.includes('BONIATO') || upperName.includes('BATATA'))
+        ? 'Sazonados'
+        : 'Sin sazon';
+
     setProductForm({
       id: product.id,
       name: product.name,
@@ -184,6 +232,9 @@ export default function ProductsPage() {
       description: product.description ?? '',
       active: product.active,
       modifierIds: product.modifierIds,
+      allowSeasoning: extraCfg?.allowSeasoning ?? true,
+      defaultSeasoning: extraCfg?.defaultSeasoning ?? inferredDefaultSeasoning,
+      availableDips: Array.isArray(extraCfg?.availableDips) ? extraCfg.availableDips : availableDipOptions,
     });
     setActiveTab('products');
   }
@@ -195,6 +246,7 @@ export default function ProductsPage() {
     const trimmedName = productForm.name.trim();
     const categoryName = categoryNameById.get(productForm.category_id);
     const isBurger = isBurgerCategory(categoryName);
+    const isExtra = isExtraCategory(categoryName);
     const simplePrice = normalizePrice(productForm.simplePrice);
     const doublePrice = normalizePrice(productForm.doublePrice);
     const triplePrice = normalizePrice(productForm.triplePrice);
@@ -222,13 +274,31 @@ export default function ProductsPage() {
     setSaving(true);
     setMessage(null);
 
+    const upperName = normalizeText(trimmedName);
+    const positiveSeasoningForProduct: ExtraSeasoning = upperName.includes('PAPA')
+      ? 'Sazonadas'
+      : (upperName.includes('BONIATO') || upperName.includes('BATATA'))
+        ? 'Sazonados'
+        : 'Con sazon';
+
+    const normalizedDefaultSeasoning: ExtraSeasoning =
+      productForm.defaultSeasoning === 'Sin sazon' ? 'Sin sazon' : positiveSeasoningForProduct;
+
     const payload = {
       name: trimmedName,
       category_id: productForm.category_id,
       price,
       variant_prices: isBurger
         ? { Simple: simplePrice, Doble: doublePrice, Triple: triplePrice }
-        : {},
+        : isExtra
+          ? {
+              extra_config: {
+                allowSeasoning: productForm.allowSeasoning,
+                ...(productForm.allowSeasoning ? { defaultSeasoning: normalizedDefaultSeasoning } : {}),
+                availableDips: productForm.availableDips,
+              },
+            }
+          : {},
       active: productForm.active,
     };
     const result = productForm.id
@@ -513,6 +583,7 @@ export default function ProductsPage() {
 
       {productForm && (
         <ProductEditor
+          availableDipOptions={availableDipOptions}
           categoryNameById={categoryNameById}
           categories={categories}
           form={productForm}
@@ -637,17 +708,39 @@ function ProductsTable({
                   <StatusBadge active={product.active} activeLabel="Activo" inactiveLabel="Inactivo" />
                 </td>
                 <td className="px-3 py-3">
-                  {product.modifierIds.length > 0 ? (
-                    <div className="flex max-w-sm flex-wrap gap-1">
-                      {product.modifierIds.map((modifierId) => (
-                        <span key={modifierId} className="rounded-full bg-orange-50 px-2 py-1 text-xs text-orange-700">
-                          {modifierNameById.get(modifierId) ?? 'Modificador'}
+                  <div className="flex max-w-sm flex-wrap gap-1">
+                    {product.modifierIds.map((modifierId) => (
+                      <span key={modifierId} className="rounded-full bg-orange-50 px-2 py-1 text-xs text-orange-700">
+                        {modifierNameById.get(modifierId) ?? 'Modificador'}
+                      </span>
+                    ))}
+                    {product.variant_prices?.extra_config && (
+                      <>
+                        <span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
+                          {product.variant_prices.extra_config.allowSeasoning === false
+                            ? 'Sin sazón'
+                            : product.variant_prices.extra_config.defaultSeasoning &&
+                                product.variant_prices.extra_config.defaultSeasoning !== 'Sin sazon'
+                              ? 'Con/Sin sazón (def: Con)'
+                              : 'Con/Sin sazón'}
                         </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-gray-400">Sin modificadores</span>
-                  )}
+                        {(product.variant_prices.extra_config.availableDips?.length ?? 0) > 0 ? (
+                          product.variant_prices.extra_config.availableDips!.map((dip) => (
+                            <span key={dip} className="rounded-full bg-red-50 px-2 py-1 text-xs font-medium text-red-700">
+                              Dip {dip}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-600">
+                            Sin dips
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {product.modifierIds.length === 0 && !product.variant_prices?.extra_config && (
+                      <span className="text-gray-400">Sin modificadores</span>
+                    )}
+                  </div>
                 </td>
                 <td className="px-3 py-3">
                   <div className="flex justify-end gap-2">
@@ -824,6 +917,7 @@ function ModifiersPanel({
 }
 
 function ProductEditor({
+  availableDipOptions,
   categoryNameById,
   categories,
   form,
@@ -832,6 +926,7 @@ function ProductEditor({
   onCancel,
   onSubmit,
 }: {
+  availableDipOptions: string[];
   categoryNameById: Map<string, string>;
   categories: Category[];
   form: ProductForm;
@@ -840,7 +935,38 @@ function ProductEditor({
   onCancel: () => void;
   onSubmit: (event: FormEvent) => void;
 }) {
-  const isBurger = isBurgerCategory(categoryNameById.get(form.category_id));
+  const categoryName = categoryNameById.get(form.category_id);
+  const isBurger = isBurgerCategory(categoryName);
+  const isExtra = isExtraCategory(categoryName);
+
+  const upperName = normalizeText(form.name);
+  const positiveSeasoningOption: ExtraSeasoning = upperName.includes('PAPA')
+    ? 'Sazonadas'
+    : (upperName.includes('BONIATO') || upperName.includes('BATATA'))
+      ? 'Sazonados'
+      : 'Con sazon';
+
+  const allDipOptions = useMemo(() => {
+    const seen = new Set(availableDipOptions.map((d) => normalizeText(d)));
+    const merged = [...availableDipOptions];
+    for (const savedDip of form.availableDips) {
+      if (!seen.has(normalizeText(savedDip))) {
+        seen.add(normalizeText(savedDip));
+        merged.push(savedDip);
+      }
+    }
+    return merged;
+  }, [availableDipOptions, form.availableDips]);
+
+  function toggleDip(dipName: string) {
+    const exists = form.availableDips.includes(dipName);
+    setForm({
+      ...form,
+      availableDips: exists
+        ? form.availableDips.filter((d) => d !== dipName)
+        : [...form.availableDips, dipName],
+    });
+  }
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/30">
@@ -926,6 +1052,101 @@ function ProductEditor({
                 className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"
               />
             </label>
+          )}
+
+          {isExtra && (
+            <div className="space-y-4 rounded-xl border border-gray-200 bg-gray-50/70 p-4">
+              <div>
+                <p className="text-sm font-semibold text-gray-800">Sazón</p>
+                <p className="text-xs text-gray-500">
+                  Elegí si este extra lleva opción de sazón (con o sin sazón) al cargar pedidos.
+                </p>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, allowSeasoning: false })}
+                    className={`rounded-lg border-2 px-3 py-2 text-sm font-semibold ${
+                      !form.allowSeasoning
+                        ? 'border-red-600 bg-red-50 text-red-800'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                    }`}
+                  >
+                    No aplica
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm({ ...form, allowSeasoning: true, defaultSeasoning: 'Sin sazon' })
+                    }
+                    className={`rounded-lg border-2 px-3 py-2 text-sm font-semibold ${
+                      form.allowSeasoning && form.defaultSeasoning === 'Sin sazon'
+                        ? 'border-red-600 bg-red-50 text-red-800'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                    }`}
+                  >
+                    Sin sazón
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm({ ...form, allowSeasoning: true, defaultSeasoning: positiveSeasoningOption })
+                    }
+                    className={`rounded-lg border-2 px-3 py-2 text-sm font-semibold ${
+                      form.allowSeasoning && form.defaultSeasoning !== 'Sin sazon'
+                        ? 'border-red-600 bg-red-50 text-red-800'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                    }`}
+                  >
+                    Con sazón
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-gray-800">Dips disponibles</p>
+                  <div className="flex gap-2 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, availableDips: [...allDipOptions] })}
+                      className="text-red-700 hover:underline"
+                    >
+                      Todos
+                    </button>
+                    <span className="text-gray-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, availableDips: [] })}
+                      className="text-gray-600 hover:underline"
+                    >
+                      Ninguno
+                    </button>
+                  </div>
+                </div>
+                <p className="text-xs text-gray-500">
+                  Elegí qué dips se pueden agregar a este producto ({form.availableDips.length} seleccionado{form.availableDips.length === 1 ? '' : 's'}).
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {allDipOptions.map((dipOption) => {
+                    const selected = form.availableDips.includes(dipOption);
+                    return (
+                      <button
+                        key={dipOption}
+                        type="button"
+                        onClick={() => toggleDip(dipOption)}
+                        className={`rounded-lg border-2 px-3 py-2 text-left text-sm font-semibold ${
+                          selected
+                            ? 'border-red-600 bg-red-50 text-red-800'
+                            : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
+                        }`}
+                      >
+                        {selected ? `✓ ${dipOption}` : dipOption}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           )}
 
           <label className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2">

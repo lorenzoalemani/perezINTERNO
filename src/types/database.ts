@@ -28,7 +28,7 @@ export interface Product {
   active: boolean;
   sort_order: number;
   image_url: string | null;
-  variant_prices: Partial<Record<BurgerMeatSize, number>>;
+  variant_prices: ProductVariantPrices;
   created_at: string;
   updated_at: string;
 }
@@ -121,6 +121,16 @@ export type BurgerMeatSize = 'Simple' | 'Doble' | 'Triple';
 export type BurgerProtein = 'carne' | 'veggie';
 export type ExtraSeasoning = 'Sin sazon' | 'Con sazon' | 'Sazonadas' | 'Sazonados';
 export type DipChoice = string;
+
+export interface ProductExtraConfig {
+  allowSeasoning?: boolean;
+  defaultSeasoning?: ExtraSeasoning;
+  availableDips?: string[];
+}
+
+export type ProductVariantPrices = Partial<Record<BurgerMeatSize, number>> & {
+  extra_config?: ProductExtraConfig;
+};
 
 export type OrderItemConfig =
   | {

@@ -110,10 +110,14 @@ function requiresProductConfig(product: ProductWithCategory) {
   const name = normalizeText(product.name);
   const cat = normalizeText(product.category_name);
   if (isDipProduct(product)) return false;
+  if (isCategory(product, 'HAMBURGUESAS') || cat.includes('BURGER') || cat.includes('HAMBURGUESA')) {
+    return true;
+  }
+  const extraCfg = product.variant_prices?.extra_config;
+  if (extraCfg) {
+    return extraCfg.allowSeasoning !== false || (extraCfg.availableDips?.length ?? 0) > 0;
+  }
   return (
-    isCategory(product, 'HAMBURGUESAS') ||
-    cat.includes('BURGER') ||
-    cat.includes('HAMBURGUESA') ||
     isExtraCategory(product) ||
     name.includes('PAPA') ||
     name.includes('BONIATO') ||
@@ -148,13 +152,18 @@ function defaultItemConfig(product: ProductWithCategory): OrderItemConfig {
     name.includes('NUGGET') ||
     name.includes('ARO')
   ) {
+    const extraCfg = product.variant_prices?.extra_config;
+    const inferredSeasoning: ExtraSeasoning = name.includes('PAPA')
+      ? 'Sazonadas'
+      : (name.includes('BONIATO') || name.includes('BATATA'))
+        ? 'Sazonados'
+        : 'Sin sazon';
+    if (extraCfg && extraCfg.allowSeasoning === false) {
+      return { kind: 'extra' };
+    }
     return {
       kind: 'extra',
-      seasoning: name.includes('PAPA')
-        ? 'Sazonadas'
-        : (name.includes('BONIATO') || name.includes('BATATA'))
-          ? 'Sazonados'
-          : 'Sin sazon',
+      seasoning: extraCfg?.defaultSeasoning ?? inferredSeasoning,
     };
   }
   return { kind: 'plain' };
@@ -1001,6 +1010,9 @@ function ProductConfigModal({
   const isBurger = isCategory(product, 'HAMBURGUESAS') || normalizeText(product.category_name).includes('BURGER') || normalizeText(product.category_name).includes('HAMBURGUESA');
   const isExtra = !isBurger;
   const productName = normalizeText(product.name);
+  const extraCfg = product.variant_prices?.extra_config;
+  const showSeasoning = extraCfg ? extraCfg.allowSeasoning !== false : true;
+  const configuredDips = extraCfg && Array.isArray(extraCfg.availableDips) ? extraCfg.availableDips : dipOptions;
   const baseMeatsBySize = { Simple: 1, Doble: 2, Triple: 3 };
 
   // Only sizes with price > 0 should appear for burgers
@@ -1032,13 +1044,15 @@ function ProductConfigModal({
       ? 'Sazonados'
       : 'Con sazon';
 
-  const defaultSeasoning: ExtraSeasoning = productName.includes('PAPA')
-    ? 'Sazonadas'
-    : (productName.includes('BONIATO') || productName.includes('BATATA'))
-      ? 'Sazonados'
-      : productName.includes('SAZONAD')
-        ? 'Con sazon'
-        : 'Sin sazon';
+  const defaultSeasoning: ExtraSeasoning = extraCfg?.defaultSeasoning
+    ? extraCfg.defaultSeasoning
+    : productName.includes('PAPA')
+      ? 'Sazonadas'
+      : (productName.includes('BONIATO') || productName.includes('BATATA'))
+        ? 'Sazonados'
+        : productName.includes('SAZONAD')
+          ? 'Con sazon'
+          : 'Sin sazon';
 
   const [seasoning, setSeasoning] = useState<ExtraSeasoning>(
     initialExtraConfig?.seasoning ?? defaultSeasoning
@@ -1057,8 +1071,8 @@ function ProductConfigModal({
   const [selectedDips, setSelectedDips] = useState<string[]>(initialDips);
 
   const allDipOptions = useMemo(() => {
-    const seen = new Set(dipOptions.map((d) => normalizeText(d)));
-    const merged = [...dipOptions];
+    const seen = new Set(configuredDips.map((d) => normalizeText(d)));
+    const merged = [...configuredDips];
     for (const savedDip of selectedDips) {
       if (!seen.has(normalizeText(savedDip))) {
         seen.add(normalizeText(savedDip));
@@ -1066,7 +1080,7 @@ function ProductConfigModal({
       }
     }
     return merged;
-  }, [dipOptions, selectedDips]);
+  }, [configuredDips, selectedDips]);
 
   function toggleDip(option: string) {
     setSelectedDips((current) =>
@@ -1095,8 +1109,8 @@ function ProductConfigModal({
     if (isExtra) {
       const itemConfig: OrderItemConfig = {
         kind: 'extra',
-        seasoning,
-        dips: selectedDips,
+        ...(showSeasoning ? { seasoning } : {}),
+        ...(selectedDips.length > 0 ? { dips: selectedDips } : {}),
       };
       onConfirm(itemConfig, comment.trim() || null, 0, quantity);
     }
@@ -1222,60 +1236,64 @@ function ProductConfigModal({
 
         {isExtra && (
           <div className="space-y-4">
-            <section>
-              <h3 className="mb-2 text-xs font-bold uppercase text-gray-500">Sazón</h3>
-              <div className="grid grid-cols-2 gap-2">
-                {(['Sin sazon', positiveSeasoning] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    onClick={() => setSeasoning(option)}
-                    className={`rounded-lg border-2 px-3 py-3 font-bold ${
-                      seasoning === option ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
-                    }`}
-                  >
-                    {option === 'Sin sazon' ? 'Sin sazón' : option === 'Con sazon' ? 'Con sazón' : option}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            <section>
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold uppercase text-gray-500">Dips opcionales (podés elegir varios)</h3>
-                {selectedDips.length > 0 && (
-                  <span className="text-xs font-semibold text-red-700">
-                    {selectedDips.length} {selectedDips.length === 1 ? 'seleccionado' : 'seleccionados'}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <button
-                  type="button"
-                  onClick={() => setSelectedDips([])}
-                  className={`rounded-lg border-2 px-3 py-3 font-bold ${
-                    selectedDips.length === 0 ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
-                  }`}
-                >
-                  Sin dips
-                </button>
-                {allDipOptions.map((option) => {
-                  const isSelected = selectedDips.includes(option);
-                  return (
+            {showSeasoning && (
+              <section>
+                <h3 className="mb-2 text-xs font-bold uppercase text-gray-500">Sazón</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['Sin sazon', positiveSeasoning] as const).map((option) => (
                     <button
                       key={option}
                       type="button"
-                      onClick={() => toggleDip(option)}
+                      onClick={() => setSeasoning(option)}
                       className={`rounded-lg border-2 px-3 py-3 font-bold ${
-                        isSelected ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
+                        seasoning === option ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
                       }`}
                     >
-                      {isSelected ? `✓ ${option}` : option}
+                      {option === 'Sin sazon' ? 'Sin sazón' : option === 'Con sazon' ? 'Con sazón' : option}
                     </button>
-                  );
-                })}
-              </div>
-            </section>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {allDipOptions.length > 0 && (
+              <section>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase text-gray-500">Dips opcionales (podés elegir varios)</h3>
+                  {selectedDips.length > 0 && (
+                    <span className="text-xs font-semibold text-red-700">
+                      {selectedDips.length} {selectedDips.length === 1 ? 'seleccionado' : 'seleccionados'}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDips([])}
+                    className={`rounded-lg border-2 px-3 py-3 font-bold ${
+                      selectedDips.length === 0 ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
+                    }`}
+                  >
+                    Sin dips
+                  </button>
+                  {allDipOptions.map((option) => {
+                    const isSelected = selectedDips.includes(option);
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => toggleDip(option)}
+                        className={`rounded-lg border-2 px-3 py-3 font-bold ${
+                          isSelected ? 'border-red-600 bg-red-50 text-red-800' : 'border-red-100 text-gray-700'
+                        }`}
+                      >
+                        {isSelected ? `✓ ${option}` : option}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             <section>
               <h3 className="mb-2 text-xs font-bold uppercase text-gray-500">Cantidad</h3>

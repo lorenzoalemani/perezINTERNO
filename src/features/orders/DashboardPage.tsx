@@ -27,6 +27,7 @@ export default function DashboardPage() {
   const isAdmin = profile?.role === 'admin';
   const [stats, setStats] = useState<BusinessStats | null>(null);
   const [todayOrders, setTodayOrders] = useState<OrderWithItems[]>([]);
+  const [burgerByProductId, setBurgerByProductId] = useState<Map<string, boolean>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -74,13 +75,16 @@ export default function DashboardPage() {
     }
     return [...byId.values()].sort((a, b) => getOrderSlot(a).localeCompare(getOrderSlot(b)) || a.order_number - b.order_number);
   }, [todayOrders]);
-  const scheduleRows = useMemo(() => buildScheduleRows(operativeOrders), [operativeOrders]);
+  const scheduleRows = useMemo(
+    () => buildScheduleRows(operativeOrders, burgerByProductId),
+    [operativeOrders, burgerByProductId]
+  );
   const dailyProduction = useMemo(
     () =>
       operativeOrders.reduce(
         (totals, order) => {
           if (order.status === 'cancelled') return totals;
-          const production = getProductionCounts(order);
+          const production = getProductionCounts(order, burgerByProductId);
           return {
             burgers: totals.burgers + production.burgers,
             medallions: totals.medallions + production.medallions,
@@ -88,7 +92,7 @@ export default function DashboardPage() {
         },
         { burgers: 0, medallions: 0 }
       ),
-    [operativeOrders]
+    [operativeOrders, burgerByProductId]
   );
 
   const burgerVarieties = useMemo(() => {
@@ -96,9 +100,7 @@ export default function DashboardPage() {
     for (const order of operativeOrders) {
       if (order.status === 'cancelled') continue;
       for (const item of order.order_items) {
-        const config = item.item_config as OrderItemConfig | null;
-        const isBurger = config?.kind === 'burger' || isBurgerItem(item.product_name_snapshot);
-        if (!isBurger) continue;
+        if (!isOrderItemBurger(item, burgerByProductId)) continue;
         const name = item.product_name_snapshot;
         const qty = Number(item.quantity) || 0;
         counts.set(name, (counts.get(name) ?? 0) + qty);
@@ -107,7 +109,7 @@ export default function DashboardPage() {
     return Array.from(counts.entries())
       .filter(([_, qty]) => qty > 0)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }, [operativeOrders]);
+  }, [operativeOrders, burgerByProductId]);
 
   async function loadStats() {
     setLoading(true);
@@ -120,6 +122,7 @@ export default function DashboardPage() {
       ]);
       setStats(businessStats);
       setTodayOrders(ordersData.today);
+      setBurgerByProductId(ordersData.burgerByProductId);
     } catch (err) {
       const message = err instanceof Error ? err.message : (err as { message?: string })?.message ?? 'Error desconocido';
       setErrorMessage(`No se pudieron cargar las metricas del dashboard: ${message}`);
@@ -139,20 +142,39 @@ export default function DashboardPage() {
     setOpenRegisterId(regInfo.open && regInfo.register_id ? regInfo.register_id : null);
 
     if (!regInfo.open || !regInfo.register_id) {
-      return { today: [] as OrderWithItems[] };
+      return { today: [] as OrderWithItems[], burgerByProductId: new Map<string, boolean>() };
     }
 
-    // 2. Cargar pedidos por register_id
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*, order_items(*, order_item_modifiers(*)), payments(*)')
-      .eq('register_id', regInfo.register_id)
-      .order('pickup_time', { ascending: true })
-      .limit(500);
+    // 2. Cargar pedidos por register_id y categorías de productos para clasificar con precisión
+    const [ordersRes, productsRes, categoriesRes] = await Promise.all([
+      supabase
+        .from('orders')
+        .select('*, order_items(*, order_item_modifiers(*)), payments(*)')
+        .eq('register_id', regInfo.register_id)
+        .order('pickup_time', { ascending: true })
+        .limit(500),
+      supabase.from('products').select('id, category_id'),
+      supabase.from('categories').select('id, name'),
+    ]);
 
-    if (error) throw error;
+    if (ordersRes.error) throw ordersRes.error;
 
-    return { today: (data ?? []) as OrderWithItems[] };
+    const categoryNameById = new Map<string, string>(
+      ((categoriesRes.data ?? []) as { id: string; name: string }[]).map((c) => [c.id, c.name])
+    );
+    const burgerMap = new Map<string, boolean>();
+    for (const p of (productsRes.data ?? []) as { id: string; category_id: string | null }[]) {
+      const catName = (p.category_id ? categoryNameById.get(p.category_id) ?? '' : '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase();
+      burgerMap.set(
+        p.id,
+        catName === 'HAMBURGUESAS' || catName.includes('HAMBURGUESA') || catName.includes('BURGER')
+      );
+    }
+
+    return { today: (ordersRes.data ?? []) as OrderWithItems[], burgerByProductId: burgerMap };
   }
 
   function printTicket(order: OrderWithItems) {
@@ -344,6 +366,7 @@ export default function DashboardPage() {
                 </span>
               </div>
               <ScheduleTable
+                burgerByProductId={burgerByProductId}
                 emptyText="Todavia no hay pedidos para operar hoy."
                 rows={scheduleRows}
                 savingOrderId={savingOrderId}
@@ -577,7 +600,7 @@ type ScheduleRow = {
   orders: OrderWithItems[];
 };
 
-function buildScheduleRows(orders: OrderWithItems[]): ScheduleRow[] {
+function buildScheduleRows(orders: OrderWithItems[], burgerByProductId: Map<string, boolean>): ScheduleRow[] {
   const rowsByTime = new Map<string, ScheduleRow>(
     PICKUP_TIME_OPTIONS.map((time) => [
       time,
@@ -599,7 +622,7 @@ function buildScheduleRows(orders: OrderWithItems[]): ScheduleRow[] {
     if (!current) continue;
 
     if (order.status !== 'cancelled') {
-      const production = getProductionCounts(order);
+      const production = getProductionCounts(order, burgerByProductId);
       current.burgers += production.burgers;
       current.medallions += production.medallions;
     }
@@ -622,13 +645,26 @@ function getOrderSlot(order: OrderWithItems) {
   });
 }
 
-function getProductionCounts(order: OrderWithItems) {
+function isOrderItemBurger(
+  item: { product_id?: string | null; item_config?: OrderItemConfig | null; product_name_snapshot: string },
+  burgerByProductId: Map<string, boolean>
+) {
+  const config = item.item_config as OrderItemConfig | null;
+  if (config?.kind) {
+    return config.kind === 'burger';
+  }
+  if (item.product_id && burgerByProductId.has(item.product_id)) {
+    return Boolean(burgerByProductId.get(item.product_id));
+  }
+  return isBurgerItem(item.product_name_snapshot);
+}
+
+function getProductionCounts(order: OrderWithItems, burgerByProductId: Map<string, boolean>) {
   return order.order_items.reduce((totals, item) => {
     const quantity = Number(item.quantity);
-    const config = item.item_config as OrderItemConfig | null;
-    const isBurger = config?.kind === 'burger' || isBurgerItem(item.product_name_snapshot);
-    if (!isBurger) return totals;
+    if (!isOrderItemBurger(item, burgerByProductId)) return totals;
 
+    const config = item.item_config as OrderItemConfig | null;
     const configuredCapacity = Number(item.capacity_units ?? 0);
     if (configuredCapacity > 0) {
       return { burgers: totals.burgers + quantity, medallions: totals.medallions + configuredCapacity * quantity };
@@ -643,12 +679,23 @@ function isBurgerItem(productName: string) {
   if (
     normalized.includes('papa') ||
     normalized.includes('boniato') ||
+    normalized.includes('batata') ||
     normalized.includes('nugget') ||
     normalized.includes('aro') ||
     normalized.includes('extra carne') ||
+    normalized.includes('cheese bite') ||
+    normalized.includes('bite') ||
+    normalized.includes('tequeno') ||
+    normalized.includes('tequeño') ||
+    normalized.includes('baston') ||
+    normalized.includes('raba') ||
+    normalized.includes('empanada') ||
+    normalized.includes('salchipapa') ||
     normalized.includes('dip') ||
+    normalized.includes('salsa') ||
     normalized.includes('gaseosa') ||
     normalized.includes('agua') ||
+    normalized.includes('bebida') ||
     normalized.includes('miller') ||
     normalized.includes('heineken') ||
     normalized.includes('budweiser')
@@ -659,6 +706,7 @@ function isBurgerItem(productName: string) {
 }
 
 function ScheduleTable({
+  burgerByProductId,
   rows,
   emptyText,
   savingOrderId,
@@ -670,6 +718,7 @@ function ScheduleTable({
   onPrint,
   onUpdateStatus,
 }: {
+  burgerByProductId: Map<string, boolean>;
   rows: ScheduleRow[];
   emptyText: string;
   savingOrderId: string | null;
@@ -739,6 +788,7 @@ function ScheduleTable({
                 row.orders.map((order) => (
                   <OrderOperationRow
                     key={order.id}
+                    burgerByProductId={burgerByProductId}
                     isSaving={savingOrderId === order.id}
                     canViewMoney={canViewMoney}
                     order={order}
@@ -761,6 +811,7 @@ function ScheduleTable({
 
 function OrderOperationRow({
   order,
+  burgerByProductId,
   isSaving,
   canViewMoney,
   onCharge,
@@ -770,6 +821,7 @@ function OrderOperationRow({
   onUpdateStatus,
 }: {
   order: OrderWithItems;
+  burgerByProductId: Map<string, boolean>;
   isSaving: boolean;
   canViewMoney: boolean;
   onCharge: (order: OrderWithItems) => void;
@@ -780,13 +832,14 @@ function OrderOperationRow({
 }) {
   const navigate = useNavigate();
   const nextAction = nextStatusByStatus[order.status];
+  const production = getProductionCounts(order, burgerByProductId);
 
   return (
     <div className="rounded-md border border-red-100 bg-white p-2 shadow-sm">
       <div className={`grid gap-2 ${canViewMoney ? '2xl:grid-cols-[82px_minmax(150px,1fr)_120px_120px_86px_minmax(300px,auto)]' : '2xl:grid-cols-[82px_minmax(150px,1fr)_120px_120px_minmax(300px,auto)]'} 2xl:items-center`}>
         <div className="flex items-center justify-between gap-2 2xl:block">
           <p className="text-base font-black text-red-800">#{order.order_number}</p>
-          <p className="text-[11px] font-semibold text-gray-500">{getProductionCounts(order).burgers} hamb. · {getProductionCounts(order).medallions} med.</p>
+          <p className="text-[11px] font-semibold text-gray-500">{production.burgers} hamb. · {production.medallions} med.</p>
         </div>
         <div>
           <p className="text-sm font-bold leading-tight text-gray-900">{order.customer_name}</p>

@@ -25,6 +25,7 @@ export type SoldProductsSummary = {
   aros: number;
   boniatos: number;
   bebidas: number;
+  otherExtras?: Record<string, number>;
 };
 
 export type ProductMeta = {
@@ -44,6 +45,7 @@ function calculateSoldProducts(
     aros: 0,
     boniatos: 0,
     bebidas: 0,
+    otherExtras: {},
   };
 
   for (const order of orders) {
@@ -136,20 +138,28 @@ function calculateSoldProducts(
         (name.includes('ALIOLI') && !name.includes('BURGER')) ||
         (name.includes('BARBACOA') && !name.includes('BURGER') && !name.includes('BBQ'));
 
+      const isExplicitExtra =
+        config?.kind === 'extra' ||
+        catName.includes('EXTRA') ||
+        catName.includes('GUARNICION') ||
+        catName.includes('ACOMPAN');
+
       const isBurger =
         config?.kind === 'burger' ||
         catName.includes('HAMBURGUESA') ||
         catName.includes('BURGER') ||
-        name.includes('CHEESE') ||
-        name.includes('BURGER') ||
-        name.includes('HAMBURGUESA') ||
-        name.includes('CRIOLLA') ||
-        name.includes('BBQ') ||
-        name.includes('BACON') ||
-        name.includes('DE LA SEMANA') ||
-        name.includes('CARNE') ||
-        name.includes('MEDALLON') ||
-        name.includes('SMASH');
+        (!isExplicitExtra &&
+          !config?.kind &&
+          (name.includes('CHEESE') ||
+            name.includes('BURGER') ||
+            name.includes('HAMBURGUESA') ||
+            name.includes('CRIOLLA') ||
+            name.includes('BBQ') ||
+            name.includes('BACON') ||
+            name.includes('DE LA SEMANA') ||
+            name.includes('CARNE') ||
+            name.includes('MEDALLON') ||
+            name.includes('SMASH')));
 
       if (config?.kind === 'burger') {
         summary.burgers += q;
@@ -167,6 +177,9 @@ function calculateSoldProducts(
         summary.dips += q;
       } else if (isBurger) {
         summary.burgers += q;
+      } else if (isExplicitExtra && !name.includes('EXTRA CARNE')) {
+        const label = item.product_name_snapshot?.trim() || 'Otro extra';
+        summary.otherExtras![label] = (summary.otherExtras![label] ?? 0) + q;
       }
     }
   }
@@ -1179,6 +1192,7 @@ export default function CashPage() {
 }
 
 export function SoldProductsGrid({ soldProducts }: { soldProducts: SoldProductsSummary }) {
+  const extraEntries = Object.entries(soldProducts.otherExtras ?? {}).filter(([, count]) => count > 0);
   const items = [
     { label: 'Burgers', count: soldProducts.burgers },
     { label: 'Dips', count: soldProducts.dips },
@@ -1187,6 +1201,7 @@ export function SoldProductsGrid({ soldProducts }: { soldProducts: SoldProductsS
     { label: 'Aros', count: soldProducts.aros },
     { label: 'Boniatos', count: soldProducts.boniatos },
     { label: 'Bebidas', count: soldProducts.bebidas },
+    ...extraEntries.map(([label, count]) => ({ label, count })),
   ];
 
   return (

@@ -157,7 +157,7 @@ function defaultItemConfig(product: ProductWithCategory): OrderItemConfig {
       ? 'Sazonadas'
       : (name.includes('BONIATO') || name.includes('BATATA'))
         ? 'Sazonados'
-        : 'Sin sazon';
+        : 'Con sazon';
     if (extraCfg && extraCfg.allowSeasoning === false) {
       return { kind: 'extra' };
     }
@@ -1050,9 +1050,7 @@ function ProductConfigModal({
       ? 'Sazonadas'
       : (productName.includes('BONIATO') || productName.includes('BATATA'))
         ? 'Sazonados'
-        : productName.includes('SAZONAD')
-          ? 'Con sazon'
-          : 'Sin sazon';
+        : 'Con sazon';
 
   const [seasoning, setSeasoning] = useState<ExtraSeasoning>(
     initialExtraConfig?.seasoning ?? defaultSeasoning

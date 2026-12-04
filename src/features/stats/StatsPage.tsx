@@ -222,7 +222,7 @@ function RankingCard({
       {items.length === 0 ? (
         <p className="text-sm text-gray-500">{emptyText}</p>
       ) : (
-        <div className="space-y-2">
+        <div className="max-h-[32rem] space-y-2 overflow-y-auto pr-1">
           {items.map((item, index) => (
             <div key={item.name} className="flex items-center justify-between gap-3 rounded-lg bg-gray-50 p-3">
               <span className="font-semibold">

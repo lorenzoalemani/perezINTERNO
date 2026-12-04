@@ -211,7 +211,7 @@ export async function loadBusinessStats(
         .from('orders')
         .select('*', { count: 'exact', head: true })
         .in('status', ['pending', 'preparing', 'ready']),
-      includeCash
+      includeCash || periodKey === 'today'
         ? supabase.from('cash_registers').select('*').order('opened_at', { ascending: false }).limit(20)
         : Promise.resolve({ data: [], error: null }),
       includeCash
@@ -248,15 +248,36 @@ export async function loadBusinessStats(
 
   // Cuando se consulta el día actual ('today'):
   // Si la caja está cerrada (o no se abrió), todo debe reiniciar a 0.
-  // Si está abierta, se toman sólo las operaciones desde que se abrió esa caja.
+  // Si está abierta, se toman todas las operaciones de esa caja activa (aunque haya abierto antes de medianoche).
   if (periodKey === 'today') {
     if (!openRegister) {
       orders = [];
       payments = [];
     } else {
       const openedAtTime = new Date(openRegister.opened_at).getTime();
-      orders = orders.filter((order) => new Date(order.created_at).getTime() >= openedAtTime);
-      payments = payments.filter((payment) => new Date(payment.created_at).getTime() >= openedAtTime);
+      if (openedAtTime < new Date(period.from).getTime()) {
+        const [regOrdersRes, regPaymentsRes] = await Promise.all([
+          supabase
+            .from('orders')
+            .select('*, order_items(*, order_item_modifiers(*))')
+            .or(`register_id.eq.${openRegister.id},created_at.gte.${openRegister.opened_at}`)
+            .order('created_at', { ascending: true }),
+          includeCash
+            ? supabase.from('payments').select('*').gte('created_at', openRegister.opened_at)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (regOrdersRes.error) throw regOrdersRes.error;
+        if (regPaymentsRes.error) throw regPaymentsRes.error;
+        orders = (regOrdersRes.data ?? []) as OrderWithItems[];
+        payments = (regPaymentsRes.data ?? []) as Payment[];
+      } else {
+        orders = orders.filter(
+          (order) =>
+            order.register_id === openRegister.id ||
+            new Date(order.created_at).getTime() >= openedAtTime
+        );
+        payments = payments.filter((payment) => new Date(payment.created_at).getTime() >= openedAtTime);
+      }
     }
   }
 
@@ -326,11 +347,9 @@ export async function loadBusinessStats(
     cashPercent: paymentTotal > 0 ? (cashTotal / paymentTotal) * 100 : 0,
     transferPercent: paymentTotal > 0 ? (transferTotal / paymentTotal) * 100 : 0,
     topProductsByQuantity: [...productsByName.values()]
-      .sort((a, b) => b.quantity - a.quantity)
-      .slice(0, 8),
+      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue),
     topProductsByRevenue: [...productsByName.values()]
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 8),
+      .sort((a, b) => b.revenue - a.revenue || b.quantity - a.quantity),
     hourlyOrders: [...hourlyMap.entries()]
       .map(([hour, count]) => ({ hour, count }))
       .sort((a, b) => b.count - a.count)

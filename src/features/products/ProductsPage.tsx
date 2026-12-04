@@ -47,7 +47,7 @@ const emptyProductForm: ProductForm = {
   active: true,
   modifierIds: [],
   allowSeasoning: true,
-  defaultSeasoning: 'Sin sazon',
+  defaultSeasoning: 'Con sazon',
   availableDips: [],
 };
 
@@ -219,7 +219,7 @@ export default function ProductsPage() {
       ? 'Sazonadas'
       : (upperName.includes('BONIATO') || upperName.includes('BATATA'))
         ? 'Sazonados'
-        : 'Sin sazon';
+        : 'Con sazon';
 
     setProductForm({
       id: product.id,
